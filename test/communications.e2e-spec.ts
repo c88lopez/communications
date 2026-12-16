@@ -571,9 +571,13 @@ withDeps('with Postgres, Redis, a fake Meta and a fake receiver', () => {
       .get('/tenants/org1/conversations/5491122223333/messages')
       .set(auth)
       .expect(200);
+    // Sorted: Meta dates an inbound message in whole seconds, so the reply
+    // can sort before the reminder sent in the same second.
     expect(
-      customer.body.messages.map((m: { direction: string }) => m.direction),
-    ).toEqual(['out', 'in', 'out']);
+      customer.body.messages
+        .map((m: { direction: string }) => m.direction)
+        .sort(),
+    ).toEqual(['in', 'out', 'out']);
     await http()
       .get('/tenants/org2/messages')
       .set(auth)
