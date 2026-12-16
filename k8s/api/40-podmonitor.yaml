@@ -1,0 +1,20 @@
+# Tells Prometheus (kube-prometheus-stack in the monitoring namespace) to scrape
+# /metrics on every communications pod's "metrics" port. A PodMonitor rather than a
+# ServiceMonitor, because the metrics port is deliberately not part of the Service.
+#
+# Check it's picked up: Prometheus UI > Status > Targets > podMonitor/communications/communications
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: communications
+  namespace: communications
+  labels:
+    app: communications
+spec:
+  selector:
+    matchLabels:
+      app: communications
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: 15s

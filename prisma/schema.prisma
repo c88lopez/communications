@@ -1,0 +1,165 @@
+// The schema is the source of truth: change it, then generate a migration
+// with `make migration NAME=...` (see the Makefile).
+
+generator client {
+  provider     = "prisma-client"
+  // Gitignored; `npm ci` regenerates it (the postinstall script).
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+  // Otherwise Prisma infers it from tsconfig.json, which the Docker build
+  // doesn't have yet when npm ci generates the client: it writes ".ts"
+  // imports, which tsc leaves as they are and node can't load from dist/.
+  importFileExtension = "js"
+}
+
+// The URL is in prisma.config.ts, for migrations only. The app connects
+// through PrismaPg on its own pool (src/database/database.module.ts).
+datasource db {
+  provider = "postgresql"
+}
+
+// Every row belongs to a tenant: an opaque id chosen by the client (for
+// padel-admin, an organization). The service never interprets it.
+
+// A WhatsApp number, registered by the client under an id of its choosing.
+// phoneNumberId is Meta's id for the number, the key the webhook looks it up by.
+model Sender {
+  id            String   @id
+  tenantId      String   @map("tenant_id")
+  phoneNumberId String   @unique @map("phone_number_id")
+  wabaId        String   @map("waba_id")
+  displayPhone  String   @map("display_phone")
+  label         String   @default("")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  messages Message[]
+
+  @@index([tenantId])
+  @@map("senders")
+}
+
+enum TemplateCategory {
+  marketing
+  utility
+
+  @@map("template_category")
+}
+
+// Meta's review state. A template is created pending and submitted by the
+// templates queue; a submission Meta refuses outright is rejected too, with
+// Meta's message as the reason.
+enum TemplateStatus {
+  pending
+  approved
+  rejected
+  paused
+  disabled
+
+  @@map("template_status")
+}
+
+// A message template, as submitted to Meta. body has positional variables
+// ({{1}}, {{2}}...), examples one sample value for each, and buttons the
+// quick replies' labels.
+model Template {
+  id              String           @id @default(uuid()) @db.Uuid
+  tenantId        String           @map("tenant_id")
+  wabaId          String           @map("waba_id")
+  metaName        String           @map("meta_name")
+  language        String
+  category        TemplateCategory
+  body            String
+  examples        String[]
+  buttons         String[]
+  // Meta's id, once submitted.
+  metaId          String?          @unique @map("meta_id")
+  status          TemplateStatus   @default(pending)
+  rejectionReason String?          @map("rejection_reason")
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  messages Message[]
+
+  // Meta's own rule: one name per language in a WABA.
+  @@unique([wabaId, metaName, language])
+  @@index([tenantId])
+  @@index([status])
+  @@map("templates")
+}
+
+enum Direction {
+  in
+  out
+
+  @@map("direction")
+}
+
+// unsupported: an inbound message of a type the service doesn't read
+// (images, audio, locations...); its body says which.
+enum MessageKind {
+  text
+  template
+  button_reply
+  unsupported
+
+  @@map("message_kind")
+}
+
+// Outbound messages go queued, sent, delivered, read, or failed. Inbound
+// ones are received.
+enum MessageStatus {
+  queued
+  sent
+  delivered
+  read
+  failed
+  received
+
+  @@map("message_status")
+}
+
+model Message {
+  id             String        @id @default(uuid()) @db.Uuid
+  tenantId       String        @map("tenant_id")
+  senderId       String        @map("sender_id")
+  sender         Sender        @relation(fields: [senderId], references: [id], onDelete: Restrict)
+  direction      Direction
+  // Digits only, with the country code, the way Meta writes wa_id.
+  contactPhone   String        @map("contact_phone")
+  // The WhatsApp profile name, on inbound messages.
+  contactName    String?       @map("contact_name")
+  kind           MessageKind
+  // The text as the customer sees it (a template rendered with its
+  // variables), so a log reads without re-rendering.
+  body           String
+  templateId     String?       @map("template_id") @db.Uuid
+  template       Template?     @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  // An outbound template's values: the body's variables in order, and one
+  // payload per quick reply button.
+  variables      String[]
+  buttonPayloads String[]      @map("button_payloads")
+  // An inbound button reply's payload, and the outbound message it answers.
+  buttonPayload  String?       @map("button_payload")
+  replyToWaId    String?       @map("reply_to_wa_id")
+  waMessageId    String?       @unique @map("wa_message_id")
+  status         MessageStatus
+  error          String?
+  // The client's own data (padel-admin: clubId, customerId, reservationId...),
+  // stored and returned as given, and filtered on by containment.
+  metadata       Json          @default("{}")
+  // The client's retry key: one message per key and tenant.
+  idempotencyKey String?       @map("idempotency_key")
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  sentAt         DateTime?     @map("sent_at") @db.Timestamptz(3)
+  deliveredAt    DateTime?     @map("delivered_at") @db.Timestamptz(3)
+  readAt         DateTime?     @map("read_at") @db.Timestamptz(3)
+  failedAt       DateTime?     @map("failed_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([tenantId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([tenantId, contactPhone, createdAt(sort: Desc)])
+  @@index([metadata(ops: JsonbPathOps)], type: Gin)
+  @@index([status, createdAt])
+  @@map("messages")
+}

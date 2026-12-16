@@ -1,0 +1,25 @@
+# Non-secret config, injected into the pods as env vars. Pods read it at
+# start: `make restart` after a change (or let the next rollout pick it up).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: communications-config
+  namespace: communications
+data:
+  APP_ENV: "k8s-local"
+  # Only these take the pod out of the Service when down; others just show in /readyz.
+  # Redis too: without it nothing can be queued.
+  CRITICAL_DEPENDENCIES: "postgres,redis"
+  # Postgres connections per pod. Budgeted with the HPA's maxReplicas against
+  # Postgres's 100: see "secrets" in the Makefile before raising it.
+  DB_POOL_MAX: "5"
+  # Send traces to Alloy, which forwards them to Tempo. Remove to turn tracing off.
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://alloy.monitoring.svc:4317"
+  # Where events go: padel-admin's route, signed with EVENTS_SECRET (in the
+  # Secret). Remove it to hold events in their queue.
+  EVENTS_URL: "http://padel-admin.padel-admin.svc.cluster.local/api/communications/events"
+  # The Graph API version the service was written against.
+  META_GRAPH_URL: "https://graph.facebook.com/v23.0"
+  # Messages sent per second across the pods (Meta allows a number 80).
+  OUTBOUND_RATE_PER_SECOND: "20"
+  MESSAGE_RETENTION_DAYS: "365"
