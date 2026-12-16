@@ -566,7 +566,9 @@ withDeps('with Postgres, Redis, a fake Meta and a fake receiver', () => {
     // A batch is saved in one statement, so its messages share a time and
     // the id breaks the tie: the pages hold both, once each.
     expect(
-      [first, second].map((page) => page.body.messages[0].contactPhone).sort(),
+      [first, second]
+        .map((page) => page.body.messages[0].contactPhone)
+        .sort((a: string, b: string) => a.localeCompare(b)),
     ).toEqual(['5491100000011', '5491100000012']);
     expect(second.body.nextCursor).toBeNull();
 
@@ -579,7 +581,7 @@ withDeps('with Postgres, Redis, a fake Meta and a fake receiver', () => {
     expect(
       customer.body.messages
         .map((m: { direction: string }) => m.direction)
-        .sort(),
+        .sort((a: string, b: string) => a.localeCompare(b)),
     ).toEqual(['in', 'out', 'out']);
     await http()
       .get('/tenants/org2/messages')
