@@ -554,7 +554,6 @@ withDeps('with Postgres, Redis, a fake Meta and a fake receiver', () => {
       .set(auth)
       .expect(200);
     expect(first.body.messages).toHaveLength(1);
-    expect(first.body.messages[0].contactPhone).toBe('5491100000012');
     const second = await http()
       .get('/tenants/org1/messages')
       .query({
@@ -564,7 +563,11 @@ withDeps('with Postgres, Redis, a fake Meta and a fake receiver', () => {
       })
       .set(auth)
       .expect(200);
-    expect(second.body.messages[0].contactPhone).toBe('5491100000011');
+    // A batch is saved in one statement, so its messages share a time and
+    // the id breaks the tie: the pages hold both, once each.
+    expect(
+      [first, second].map((page) => page.body.messages[0].contactPhone).sort(),
+    ).toEqual(['5491100000011', '5491100000012']);
     expect(second.body.nextCursor).toBeNull();
 
     const customer = await http()
