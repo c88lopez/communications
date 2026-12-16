@@ -1,0 +1,38 @@
+# Scales communications on CPU: the HPA checks every 15s and sets
+#   replicas = ceil(replicas * average CPU / 180m)
+# between 1 and 2. It adds pods as soon as the average is over 180m, and removes
+# them only after 5 minutes below.
+#
+# The Deployment has no replicas field: the HPA owns the count. If it had one,
+# every Argo CD sync would reset the count to it.
+#
+# 180m is an absolute value rather than a percentage, because a percentage is
+# of the CPU *request* (50m), and would scale at almost no load. It's 60% of
+# the 300m limit, so pods are added before they're throttled.
+#
+# One pod is plenty for a club's messages; a second takes a share of every
+# queue's jobs (BullMQ hands each job to one worker), and the outbound rate
+# limit is shared through Redis, so it holds across both.
+#
+# maxReplicas is limited by CPU, not by Postgres's connections: pods connect
+# through PgBouncer, which caps the real connections on its own (see "secrets"
+# in the Makefile).
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: communications
+  namespace: communications
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: communications
+  minReplicas: 1
+  maxReplicas: 2
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: AverageValue
+          averageValue: 180m

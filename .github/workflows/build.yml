@@ -1,0 +1,217 @@
+# Tests the code, then builds the image and pushes it to GitHub Container
+# Registry.
+#
+#   push to main      -> ghcr.io/<owner>/communications:main, :sha-<short>, and then
+#                        a release: the next version's tags on that image
+#                        and a git tag (the release job, below)
+#   push tag v1.2.3   -> ghcr.io/<owner>/communications:1.2.3, :1.2, :latest
+#   pull request      -> ghcr.io/<owner>/communications:pr-<number>, :sha-<short>, to
+#                        try a branch in the cluster before merging it (a
+#                        fork's PR only builds: its token can't push)
+#
+# Image Updater deploys only x.y.z tags, so none of the others ever deploys.
+name: build
+
+# On main, only when something that goes into the image or the tests changes:
+# a commit that only touches manifests (Argo CD deploys those) or docs runs
+# nothing. Path filters don't apply to tags, so a release always builds.
+# Every pull request runs it, whatever it changes: the ruleset requires the
+# test check, and a PR it skipped could never merge.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore:
+      - "k8s/**"
+      - "**.md"
+  pull_request:
+
+permissions:
+  contents: read
+  packages: write # lets GITHUB_TOKEN push to ghcr.io
+
+jobs:
+  # The ruleset on main requires this job by name: rename it there too.
+  test:
+    runs-on: ubuntu-latest
+    # Throwaway Postgres and Redis so the e2e dependency tests run here too
+    # (they skip without TEST_DATABASE_URL/TEST_REDIS_URL).
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: communications
+          POSTGRES_PASSWORD: communications
+          POSTGRES_DB: communications_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U communications -d communications_test"
+          --health-interval 2s --health-timeout 2s --health-retries 15
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s --health-timeout 2s --health-retries 15
+    env:
+      TEST_DATABASE_URL: postgres://communications:communications@localhost:5432/communications_test
+      TEST_REDIS_URL: redis://localhost:6379/5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm run typecheck
+      - run: npm run test:cov
+      - name: Coverage summary
+        run: |
+          for kind in unit e2e; do
+            node -e '
+              const t = require(`./coverage/${process.argv[1]}/coverage-summary.json`).total;
+              console.log(`### Coverage (${process.argv[1]}): ${t.lines.pct}% of lines, ${t.branches.pct}% of branches`);
+            ' "$kind" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage/
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/communications
+      PUSH: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # Turns the git ref into image tags (and OCI labels linking the image to this repo).
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=ref,event=branch
+            type=ref,event=pr
+            type=sha
+          flavor: |
+            latest=${{ startsWith(github.ref, 'refs/tags/v') }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      # The tests run from source, so they can't catch a dist/ that doesn't
+      # load in the image (0.2.0 crashed on startup that way). This starts the
+      # amd64 image the way the Deployment runs it (non-root, read-only root
+      # filesystem) and waits for /healthz, before anything is pushed.
+      - name: Build the amd64 image for the smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: communications:smoke
+          cache-from: type=gha
+
+      - name: Smoke test
+        run: |
+          docker run -d --name smoke --read-only --user 65532:65532 -p 3000:3000 communications:smoke
+          for i in $(seq 1 30); do
+            if curl -sf localhost:3000/healthz; then echo; exit 0; fi
+            [ "$(docker inspect -f '{{.State.Running}}' smoke)" = true ] || break
+            sleep 1
+          done
+          docker logs smoke
+          exit 1
+
+      - if: env.PUSH == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          # The cluster node is amd64; arm64 lets you run the same image on your Mac.
+          platforms: linux/amd64,linux/arm64
+          push: ${{ env.PUSH == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # Every push to main that runs this workflow changed code (paths-ignore skips
+  # the rest), so it's released: the patch goes up, or the minor when the
+  # merged PR has the release:minor label. The image pushed above gets the
+  # version's tags, without a rebuild, and Image Updater deploys it.
+  # The git tag is pushed with GITHUB_TOKEN, which doesn't start workflows, so
+  # it doesn't build the image a second time.
+  release:
+    needs: image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # One release at a time, so two merges can't take the same version. A run
+    # still waiting when a newer one queues is cancelled; the newer one
+    # releases both merges.
+    concurrency:
+      group: release
+    permissions:
+      contents: write # pushes the git tag
+      packages: write
+      pull-requests: read # the merged PR's labels
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/communications
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the tags
+
+      - id: version
+        run: |
+          if git tag --points-at HEAD | grep -q '^v'; then
+            echo "HEAD is already released: $(git tag --points-at HEAD)"
+            exit 0
+          fi
+          last=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)
+          # The first release: 0.0.1, or 0.1.0 with release:minor.
+          last=${last:-v0.0.0}
+          IFS=. read -r major minor patch <<< "${last#v}"
+          labels=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[].labels[].name')
+          if grep -qx 'release:minor' <<< "$labels"; then
+            minor=$((minor + 1)) patch=0
+          else
+            patch=$((patch + 1))
+          fi
+          echo "version=$major.$minor.$patch" >> "$GITHUB_OUTPUT"
+          echo "$last -> $major.$minor.$patch" >> "$GITHUB_STEP_SUMMARY"
+
+      - if: steps.version.outputs.version
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - if: steps.version.outputs.version
+        uses: docker/setup-buildx-action@v3
+
+      # The same tags a v* tag push would give the image.
+      - if: steps.version.outputs.version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          docker buildx imagetools create \
+            -t "$IMAGE:$VERSION" -t "$IMAGE:${VERSION%.*}" -t "$IMAGE:latest" \
+            "$IMAGE:sha-${GITHUB_SHA::7}"
+          git tag "v$VERSION"
+          git push origin "v$VERSION"

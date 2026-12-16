@@ -1,0 +1,33 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "ignorePatterns": ["src/generated/**"],
+  "jsPlugins": ["@stylistic/eslint-plugin"],
+  "rules": {
+    "typescript/no-explicit-any": "off",
+    "typescript/no-floating-promises": "error",
+    "@stylistic/padding-line-between-statements": [
+      "error",
+      { "blankLine": "always", "prev": "*", "next": "return" }
+    ]
+  },
+  "overrides": [
+    {
+      "files": ["src/**/*.controller.ts"],
+      "rules": {
+        "typescript/no-restricted-types": [
+          "error",
+          {
+            "types": {
+              "unknown": {
+                "message": "Type request data with a DTO, validated by a pipe (see src/CLAUDE.md)."
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "env": {
+    "node": true
+  }
+}
