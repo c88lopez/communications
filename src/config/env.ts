@@ -68,6 +68,19 @@ export const envSchema = z.object({
   WHATSAPP_VERIFY_TOKEN: optionalSecret,
   // The Graph API's base, with its version. The e2e tests point it at a fake.
   META_GRAPH_URL: z.url().default('https://graph.facebook.com/v23.0'),
+  // The key bot tokens are encrypted with: 32 bytes, base64 (openssl rand
+  // -base64 32). Unset: Telegram bots can't be registered, and nothing is
+  // sent or polled on them. Changing it makes the stored tokens unreadable:
+  // register the bots again.
+  SENDER_TOKEN_KEY: optionalSecret.refine(
+    (v) => v === undefined || Buffer.from(v, 'base64').length === 32,
+    'want 32 bytes in base64 (openssl rand -base64 32)',
+  ),
+  // The Bot API's base. The e2e tests point it at a fake.
+  TELEGRAM_API_URL: z.url().default('https://api.telegram.org'),
+  // How long one getUpdates call waits for an update. It must fit the
+  // shutdown budget (SHUTDOWN_TIMEOUT), since a poll in progress is waited for.
+  TELEGRAM_POLL_TIMEOUT: duration.default(8_000),
   // Messages sent per second, across every pod: Meta allows a number 80/s,
   // so this leaves room.
   OUTBOUND_RATE_PER_SECOND: z.coerce.number().int().positive().default(20),

@@ -88,20 +88,20 @@ export type WebhookPayload = z.output<typeof webhookPayload>;
 
 export interface InboundMessage {
   phoneNumberId: string;
-  waMessageId: string;
+  externalId: string;
   from: string;
   contactName?: string;
   receivedAt: Date;
   kind: 'text' | 'button_reply' | 'unsupported';
   body: string;
   buttonPayload?: string;
-  replyToWaId?: string;
+  replyToExternalId?: string;
 }
 
 export type DeliveryStatus = 'sent' | 'delivered' | 'read' | 'failed';
 
 export interface StatusUpdate {
-  waMessageId: string;
+  externalId: string;
   status: DeliveryStatus;
   at: Date;
   error?: string;
@@ -169,11 +169,11 @@ function readMessage(
 ): InboundMessage {
   const base = {
     phoneNumberId,
-    waMessageId: message.id,
+    externalId: message.id,
     from: message.from,
     contactName,
     receivedAt: unixTime(message.timestamp),
-    replyToWaId: message.context?.id,
+    replyToExternalId: message.context?.id,
   };
   if (message.type === 'text' && message.text) {
     return { ...base, kind: 'text', body: message.text.body };
@@ -234,7 +234,7 @@ export function parseWebhook(payload: WebhookPayload): ParsedWebhook {
         for (const s of statuses ?? []) {
           if (!DELIVERY_STATUSES.has(s.status)) continue;
           parsed.statuses.push({
-            waMessageId: s.id,
+            externalId: s.id,
             status: s.status as DeliveryStatus,
             at: unixTime(s.timestamp),
             error: statusError(s.errors),

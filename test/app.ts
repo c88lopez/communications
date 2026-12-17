@@ -30,6 +30,9 @@ export async function start(
     'WHATSAPP_VERIFY_TOKEN',
     'META_GRAPH_URL',
     'WORKERS_ENABLED',
+    'SENDER_TOKEN_KEY',
+    'TELEGRAM_API_URL',
+    'TELEGRAM_POLL_TIMEOUT',
   ];
   for (const k of keys) delete process.env[k];
   Object.assign(process.env, { LOG_LEVEL: 'warn' }, env);

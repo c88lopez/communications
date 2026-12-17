@@ -42,6 +42,24 @@ export function phoneDigits(phone: string): string {
   return phone.replace(/\D/g, '');
 }
 
+export type Channel = 'whatsapp' | 'telegram';
+
+// The contact as stored: on WhatsApp a phone's digits (any formatting goes;
+// it must look like an international number, E.164: up to 15 digits), on
+// Telegram a private chat's id. null when it's neither.
+export function contactIdFor(channel: Channel, to: string): string | null {
+  if (channel === 'telegram')
+    return /^\d{1,20}$/.test(to.trim()) ? to.trim() : null;
+  const digits = phoneDigits(to);
+
+  return /^\d{8,15}$/.test(digits) ? digits : null;
+}
+
+export const CONTACT_FORMAT: Record<Channel, string> = {
+  whatsapp: 'want an international number, country code first',
+  telegram: 'want a Telegram chat id',
+};
+
 // Outside the 24 hours since the customer's last message, only approved
 // templates can be sent.
 export function serviceWindow(

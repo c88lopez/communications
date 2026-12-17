@@ -1,4 +1,5 @@
 import type { DefaultJobOptions, Queue } from 'bullmq';
+import type { TelegramUpdate } from '../telegram/telegram.js';
 import type { WebhookPayload } from '../webhook/webhook.js';
 import type { ServiceEvent } from '../events/event.js';
 
@@ -21,10 +22,12 @@ export interface OutboundJob {
   messageId: string;
 }
 
-// A webhook POST, as Meta sent it, already checked against its signature.
-export interface InboundJob {
-  payload: WebhookPayload;
-}
+// A webhook POST, as Meta sent it, already checked against its signature
+// (no channel: jobs queued before Telegram existed have none), or one
+// update a Telegram bot was polled for.
+export type InboundJob =
+  | { channel?: 'whatsapp'; payload: WebhookPayload }
+  | { channel: 'telegram'; senderId: string; update: TelegramUpdate };
 
 export type EventJob = ServiceEvent;
 
