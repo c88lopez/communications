@@ -61,9 +61,15 @@ export const sendInput = z
     // buttons if wanted.
     text: text.optional(),
     buttons,
+    // Telegram: a button that asks for the customer's own phone, labelled
+    // with this. Instead of buttons.
+    requestContact: z.string().trim().min(1).max(64).optional(),
   })
   .refine((m) => (m.template === undefined) !== (m.text === undefined), {
     message: 'want either template or text',
+  })
+  .refine((m) => !(m.requestContact && m.buttons.length > 0), {
+    message: 'want either buttons or requestContact',
   });
 export type SendInput = z.output<typeof sendInput>;
 
