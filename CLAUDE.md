@@ -7,12 +7,11 @@ A NestJS service (REST, strict TypeScript, ESM) on Postgres and Redis: a channel
 There are no local copies of Postgres or Redis. Local runs and tests use the cluster's, through port-forwards, with credentials read from Secrets in the `data` namespace by the Makefile (so `kubectl` must point at the `docker-desktop` context, and `jq` must be installed).
 
 ```sh
-make dev-setup     # once: the communications_test database in the cluster
+make dev-setup     # once: the communications_dev and communications_test databases in the cluster
 make -C .. tunnel  # the workspace's tunnel; keep it running in its own terminal: Postgres :5433, Redis :6380
 make test          # unit tests, then e2e against communications_test and Redis DB 5
 make cover         # the same with coverage, in coverage/unit and coverage/e2e
-make run           # :3005, metrics :9468, against the real communications database and Redis DB 4
-make migrate-local # prisma migrate deploy on the real communications database
+make run           # migrates communications_dev, then :3005 (metrics :9468) on it and Redis DB 6
 make migration NAME=x  # after changing prisma/schema.prisma: a new migration from the diff
 npm run lint       # oxlint, type-aware; CI runs it
 npm run typecheck  # tsc --noEmit
@@ -20,7 +19,7 @@ npm run format     # prettier; CI runs format:check
 ```
 
 - e2e tests that need Postgres and Redis **skip** when `TEST_DATABASE_URL` / `TEST_REDIS_URL` are unset, so a plain `npm run test:e2e` passes while skipping them. Use `make test`. They run the real app with its workers against a fake Graph API and a fake events receiver (`test/fakes.ts`), one file at a time (they share the test database and Redis DB). An app started in a test that isn't about the queues gets `WORKERS_ENABLED: 'false'`, so it can't take another file's jobs.
-- `make run` and `make migrate-local` hit the **real** `communications` database, the one the cluster serves.
+- `make run` uses `communications_dev` and Redis DB 6, never the real `communications` database or Redis DB 4: a bot registered there would be polled by the cluster, whose events go to the deployed padel-admin. Register a separate bot for development (Telegram gives a bot's updates to one poller). The real database is migrated only by the cluster's migrate Job.
 - The e2e `globalSetup` (`test/migrate.ts`) runs `prisma migrate deploy` on the test database first.
 - CI (`.github/workflows/build.yml`) runs lint, format check, typecheck and the tests with coverage against throwaway containers, then builds the image, starts it and waits for `/healthz` before pushing it. Every PR runs it; on `main`, commits touching only `k8s/` or `*.md` skip it. Its `test` job is a required check on `main`.
 

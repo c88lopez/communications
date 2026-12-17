@@ -6,7 +6,7 @@ NAMESPACE := communications
 # Where Postgres and Redis run (the platform repo's manifests/data/).
 DATA_NS   := data
 
-.PHONY: dev-setup run test cover migrate-local migration image release keys secrets status logs restart
+.PHONY: dev-setup run test cover migration image release keys secrets status logs restart
 
 ## --- local ---
 # Local runs use the cluster's Postgres and Redis through `make tunnel` in the
@@ -14,8 +14,11 @@ DATA_NS   := data
 # (each value is fetched once, and only by targets that use it). Override with
 # the LOCAL_* variables.
 #
-#   run    the real communications database and Redis DB 4
+#   run    communications_dev and Redis DB 6
 #   test   communications_test and Redis DB 5
+# Never the real communications database or Redis DB 4, the cluster's: a bot
+# registered there is polled by the cluster, whose events go to the deployed
+# padel-admin, not to your make run.
 secret = $(shell kubectl -n $(DATA_NS) get secret $(1) -o jsonpath='{.data.$(2)}' 2>/dev/null | base64 -d)
 # Percent-encoded: a password with @, / or : would otherwise break the URL.
 uri    = $(shell jq -rn --arg v '$(1)' '$$v|@uri')
@@ -25,22 +28,23 @@ RD_PASS = $(eval RD_PASS := $(call uri,$(call secret,redis-secret,REDIS_PASSWORD
 # sslmode=disable: Postgres only accepts TLS 1.3, which Prisma's schema engine
 # can't do on macOS (it uses the system's TLS, P1011 "bad protocol version").
 # The port-forward is already encrypted up to the cluster.
-LOCAL_DATABASE_URL      ?= postgres://communications:$(PG_PASS)@localhost:5433/communications?sslmode=disable
+LOCAL_DATABASE_URL      ?= postgres://communications:$(PG_PASS)@localhost:5433/communications_dev?sslmode=disable
 LOCAL_TEST_DATABASE_URL ?= postgres://communications:$(PG_PASS)@localhost:5433/communications_test?sslmode=disable
-# Redis DB 0 and 1 are importer's, 2 and 3 deny-list's. Keys are under
-# communications in any case.
-LOCAL_REDIS_URL         ?= redis://:$(RD_PASS)@localhost:6380/4
+# Redis DB 0 and 1 are importer's, 2 and 3 deny-list's, 4 the cluster's
+# communications. Keys are under communications in any case.
+LOCAL_REDIS_URL         ?= redis://:$(RD_PASS)@localhost:6380/6
 LOCAL_TEST_REDIS_URL    ?= redis://:$(RD_PASS)@localhost:6380/5
 
-dev-setup: ## once: create the test database in the cluster (needs the communications role from the platform repo)
+dev-setup: ## once: create the dev and test databases in the cluster (needs the communications role from the platform repo)
 	kubectl apply -f k8s/dev/
 
 # Port 9468 for metrics: importer's run-api uses 9464 and deny-list's 9467
 # locally. :3005, not 3000: padel-admin's dev server is on 3003 and others
 # use 3000. EVENTS_URL is padel-admin's make run; the keys are the cluster's
-# (make keys), so padel-admin's make run signs and checks with the same ones,
-# and the bots' tokens in the real database open. Its workers share the
-# cluster's Redis locks, so a bot is still polled by one process only.
+# (make keys), so padel-admin's make run signs and checks with the same ones.
+# Register a separate bot for development: Telegram gives a bot's updates to
+# one poller, so the cluster's and yours can't share one. Migrates first, so
+# a branch's new migrations are in place before its code runs.
 # WHATSAPP_* come from your environment (see the README).
 run: export DATABASE_URL = $(LOCAL_DATABASE_URL)
 run: export REDIS_URL = $(LOCAL_REDIS_URL)
@@ -50,7 +54,9 @@ run: export EVENTS_URL ?= http://default.localhost:3003/api/communications/event
 run: export API_KEY = $(call secret,communications-keys,API_KEY)
 run: export EVENTS_SECRET = $(call secret,communications-keys,EVENTS_SECRET)
 run: export SENDER_TOKEN_KEY = $(call secret,communications-sender-key,SENDER_TOKEN_KEY)
-run: ## run on your machine against the cluster (needs make tunnel): :3005, metrics on :9468
+run: export MIGRATE_DATABASE_URL = $(LOCAL_DATABASE_URL)
+run: ## migrate communications_dev, then run on it (needs make tunnel): :3005, metrics on :9468
+	npx prisma migrate deploy
 	npm run start:dev
 
 test: export TEST_DATABASE_URL = $(LOCAL_TEST_DATABASE_URL)
@@ -63,13 +69,6 @@ cover: export TEST_DATABASE_URL = $(LOCAL_TEST_DATABASE_URL)
 cover: export TEST_REDIS_URL = $(LOCAL_TEST_REDIS_URL)
 cover: ## the tests with coverage, in coverage/unit and coverage/e2e (needs make tunnel)
 	npm run test:cov
-
-# The real communications database, the one the cluster serves: in the cluster
-# the migrate Job (k8s/jobs/migrate.yaml) does this on every sync. The tunnel
-# forwards postgres-rw, so this goes straight to Postgres, as migrate needs.
-migrate-local: export MIGRATE_DATABASE_URL = $(LOCAL_DATABASE_URL)
-migrate-local: ## apply pending migrations to the real communications database (needs make tunnel)
-	npx prisma migrate deploy
 
 # Diffs the test database, brought up to date first, against
 # prisma/schema.prisma, into a new migration. Review the SQL before
