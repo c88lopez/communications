@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { clientId } from '../tenants/tenant.js';
-import { decodeCursor, phoneDigits } from './message.js';
+import { type Channel, decodeCursor, phoneDigits } from './message.js';
 
 // Any formatting goes; what's stored is the digits, which must look like an
 // international number (E.164: up to 15 digits).
@@ -23,6 +23,28 @@ const metadata = z
 
 const idempotencyKey = z.string().min(1).max(200);
 
+// A phone on WhatsApp, a chat id on Telegram: checked against the sender's
+// channel (contactIdFor).
+const to = z.string().trim().min(1).max(32);
+
+// Telegram's inline buttons: a payload is at most 64 bytes.
+const buttons = z
+  .array(
+    z.object({
+      label: z.string().trim().min(1).max(64),
+      payload: z
+        .string()
+        .min(1)
+        .refine((p) => Buffer.byteLength(p) <= 64, {
+          message: 'a payload is at most 64 bytes',
+        }),
+    }),
+  )
+  .max(10)
+  .default([]);
+
+const text = z.string().trim().min(1).max(4096);
+
 // Meta's limits on a parameter and a payload.
 const variables = z.array(z.string().min(1).max(1024)).max(50).default([]);
 const buttonPayloads = z.array(z.string().min(1).max(256)).max(10).default([]);
@@ -30,29 +52,35 @@ const buttonPayloads = z.array(z.string().min(1).max(256)).max(10).default([]);
 export const sendInput = z
   .object({
     senderId: clientId,
-    to: phone,
+    to,
     metadata,
     idempotencyKey: idempotencyKey.optional(),
+    // WhatsApp only.
     template: z.object({ id: z.uuid(), variables, buttonPayloads }).optional(),
-    // Free text: only inside the 24-hour window.
-    text: z.string().trim().min(1).max(4096).optional(),
+    // On WhatsApp only inside the 24-hour window; on Telegram any time, with
+    // buttons if wanted.
+    text: text.optional(),
+    buttons,
   })
   .refine((m) => (m.template === undefined) !== (m.text === undefined), {
     message: 'want either template or text',
   });
 export type SendInput = z.output<typeof sendInput>;
 
-// A broadcast: one template, many recipients. Each needs its own key, so a
-// retried batch sends nobody twice.
+// A broadcast: on WhatsApp one template, on Telegram each recipient's text
+// (the client renders it). Each recipient needs its own key, so a retried
+// batch sends nobody twice.
 export const batchInput = z.object({
   senderId: clientId,
-  templateId: z.uuid(),
+  templateId: z.uuid().optional(),
   recipients: z
     .array(
       z.object({
-        to: phone,
+        to,
         variables,
         buttonPayloads,
+        text: text.optional(),
+        buttons,
         metadata,
         idempotencyKey,
       }),
@@ -84,24 +112,57 @@ const limit = z.coerce.number().int().min(1).max(200).default(50);
 
 // GET .../messages. The metadata filter comes as metadata.<key>=<value>
 // parameters, matched as strings: ?metadata.customerId=c1&metadata.clubId=k2
+//
+// contact=<channel>:<id>, repeatable (up to 20), lists one person's messages
+// on every channel at once: ?contact=whatsapp:5491122223333&contact=telegram:42.
+// contactPhone=<phone> is contact=whatsapp:<digits>, the filter from before
+// Telegram.
+const contact = z
+  .string()
+  .regex(/^(whatsapp|telegram):\d{1,20}$/, {
+    message: 'want <channel>:<id>, like whatsapp:5491122223333',
+  })
+  .transform((v) => {
+    const [channel, contactId] = v.split(':') as [Channel, string];
+
+    return { channel, contactId };
+  });
+
 export const listQuery = z
   .looseObject({
     senderId: clientId.optional(),
+    contact: z
+      .union([contact.transform((c) => [c]), z.array(contact).max(20)])
+      .optional(),
     contactPhone: phone.optional(),
     direction: z.enum(['in', 'out']).optional(),
     cursor,
     limit,
   })
   .transform(
-    ({ senderId, contactPhone, direction, cursor, limit, ...rest }) => {
+    ({
+      senderId,
+      contact,
+      contactPhone,
+      direction,
+      cursor,
+      limit,
+      ...rest
+    }) => {
       const metadata: Record<string, string> = {};
       for (const [key, value] of Object.entries(rest)) {
         if (key.startsWith('metadata.') && typeof value === 'string') {
           metadata[key.slice('metadata.'.length)] = value;
         }
       }
+      const contacts = [
+        ...(contact ?? []),
+        ...(contactPhone
+          ? [{ channel: 'whatsapp' as const, contactId: contactPhone }]
+          : []),
+      ];
 
-      return { senderId, contactPhone, direction, cursor, limit, metadata };
+      return { senderId, contacts, direction, cursor, limit, metadata };
     },
   );
 export type ListQuery = z.output<typeof listQuery>;
@@ -120,8 +181,15 @@ export type ConversationsQuery = z.output<typeof conversationsQuery>;
 
 export const contactParams = z.object({
   tenantId: clientId,
-  contactPhone: phone,
+  contactId: to,
 });
+
+export const conversationParams = z.object({
+  tenantId: clientId,
+  senderId: clientId,
+  contactId: to,
+});
+export type ConversationParams = z.output<typeof conversationParams>;
 export type ContactParams = z.output<typeof contactParams>;
 
 export const windowQuery = z.object({ senderId: clientId });

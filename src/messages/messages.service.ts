@@ -20,9 +20,12 @@ import { GraphService } from '../meta/graph.service.js';
 import { renderBody, variableCount } from '../meta/payloads.js';
 import { QueueAccess } from '../queues/queues.module.js';
 import { SendersService } from '../senders/senders.service.js';
+import { TokenVault } from '../telegram/token-vault.service.js';
 import type { StatusUpdate } from '../webhook/webhook.js';
 import {
   advances,
+  CONTACT_FORMAT,
+  contactIdFor,
   type Cursor,
   encodeCursor,
   type OutboundStatus,
@@ -38,11 +41,14 @@ import type {
 
 export interface Conversation {
   senderId: string;
-  contactPhone: string;
+  channel: Message['channel'];
+  contactId: string;
   contactName: string | null;
   lastMessage: Message;
   window: { open: boolean; expiresAt: Date | null };
 }
+
+const ALWAYS_OPEN = { open: true, expiresAt: null };
 
 const isUniqueViolation = (err: unknown) =>
   err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
@@ -55,6 +61,7 @@ export class MessagesService {
     private readonly queues: QueueAccess,
     private readonly events: EventsService,
     private readonly graph: GraphService,
+    private readonly vault: TokenVault,
   ) {}
 
   // Saves the message queued and adds its job. With a key already used, the
@@ -65,16 +72,41 @@ export class MessagesService {
     tenantId: string,
     input: SendInput,
   ): Promise<{ message: Message; created: boolean }> {
-    this.graph.assertConfigured();
     const db = database(this.prisma);
     const sender = await this.senders.get(tenantId, input.senderId);
+    this.assertChannelConfigured(sender);
+    const contactId = this.contactId(sender, input.to);
     if (input.idempotencyKey) {
       const existing = await this.byKey(tenantId, input.idempotencyKey);
       if (existing) return this.requeued(existing);
     }
 
-    let data: Prisma.MessageUncheckedCreateInput;
-    if (input.template) {
+    let data: Pick<
+      Prisma.MessageUncheckedCreateInput,
+      | 'kind'
+      | 'body'
+      | 'templateId'
+      | 'variables'
+      | 'buttonPayloads'
+      | 'buttons'
+    >;
+    if (sender.channel === 'telegram') {
+      if (input.template) {
+        throw new BadRequestException(
+          'Telegram has no templates: send the text, with buttons if needed',
+        );
+      }
+      data = {
+        kind: 'text',
+        body: requiredText(input.text),
+        buttons: input.buttons,
+      };
+    } else if (input.template) {
+      if (input.buttons.length > 0) {
+        throw new BadRequestException(
+          "buttons are Telegram's: on WhatsApp, use a template's quick replies",
+        );
+      }
       const template = await this.sendableTemplate(
         tenantId,
         input.template.id,
@@ -87,18 +119,20 @@ export class MessagesService {
         body: renderBody(template.body, input.template.variables),
         variables: input.template.variables,
         buttonPayloads: input.template.buttonPayloads,
-      } as Prisma.MessageUncheckedCreateInput;
+      };
     } else {
-      const window = await this.window(tenantId, sender.id, input.to);
+      if (input.buttons.length > 0) {
+        throw new BadRequestException(
+          "buttons are Telegram's: on WhatsApp, use a template's quick replies",
+        );
+      }
+      const window = await this.window(tenantId, sender.id, contactId);
       if (!window.open) {
         throw new ConflictException(
           'the 24-hour window is closed: only templates can be sent',
         );
       }
-      data = {
-        kind: 'text',
-        body: input.text,
-      } as Prisma.MessageUncheckedCreateInput;
+      data = { kind: 'text', body: requiredText(input.text) };
     }
 
     let message: Message;
@@ -108,8 +142,9 @@ export class MessagesService {
           ...data,
           tenantId,
           senderId: sender.id,
+          channel: sender.channel,
           direction: 'out',
-          contactPhone: input.to,
+          contactId,
           status: 'queued',
           metadata: input.metadata,
           idempotencyKey: input.idempotencyKey,
@@ -131,33 +166,71 @@ export class MessagesService {
   // Every recipient's message, in the batch's order, whether this call or
   // an earlier one with the same keys created it.
   async sendBatch(tenantId: string, input: BatchInput): Promise<Message[]> {
-    this.graph.assertConfigured();
     const db = database(this.prisma);
     const sender = await this.senders.get(tenantId, input.senderId);
-    const template = await this.sendableTemplate(
-      tenantId,
-      input.templateId,
-      sender,
-    );
-    input.recipients.forEach((r) => checkValues(template, r));
+    this.assertChannelConfigured(sender);
+    const recipients = input.recipients.map((r) => ({
+      ...r,
+      contactId: this.contactId(sender, r.to),
+    }));
 
-    await db.message.createMany({
-      data: input.recipients.map((r) => ({
+    let rows: Prisma.MessageCreateManyInput[];
+    if (sender.channel === 'telegram') {
+      if (input.templateId) {
+        throw new BadRequestException(
+          "Telegram has no templates: give each recipient's text",
+        );
+      }
+      rows = recipients.map((r) => {
+        if (!r.text) {
+          throw new BadRequestException('every recipient needs a text');
+        }
+
+        return {
+          ...common(r),
+          kind: 'text' as const,
+          body: r.text,
+          buttons: r.buttons,
+        };
+      });
+    } else {
+      if (!input.templateId) {
+        throw new BadRequestException('a WhatsApp broadcast needs a template');
+      }
+      if (recipients.some((r) => r.text || r.buttons.length > 0)) {
+        throw new BadRequestException(
+          'a WhatsApp broadcast sends its template: no text or buttons',
+        );
+      }
+      const template = await this.sendableTemplate(
         tenantId,
-        senderId: sender.id,
-        direction: 'out' as const,
-        contactPhone: r.to,
+        input.templateId,
+        sender,
+      );
+      recipients.forEach((r) => checkValues(template, r));
+      rows = recipients.map((r) => ({
+        ...common(r),
         kind: 'template' as const,
         templateId: template.id,
         body: renderBody(template.body, r.variables),
         variables: r.variables,
         buttonPayloads: r.buttonPayloads,
+      }));
+    }
+    function common(r: (typeof recipients)[number]) {
+      return {
+        tenantId,
+        senderId: sender.id,
+        channel: sender.channel,
+        direction: 'out' as const,
+        contactId: r.contactId,
         status: 'queued' as const,
         metadata: r.metadata,
         idempotencyKey: r.idempotencyKey,
-      })),
-      skipDuplicates: true,
-    });
+      };
+    }
+
+    await db.message.createMany({ data: rows, skipDuplicates: true });
     const keys = input.recipients.map((r) => r.idempotencyKey);
     const messages = await db.message.findMany({
       where: { tenantId, idempotencyKey: { in: keys } },
@@ -176,15 +249,20 @@ export class MessagesService {
   // rows.
   async list(
     tenantId: string,
-    query: Omit<ListQuery, 'contactPhone'> & { contactPhone?: string },
+    query: ListQuery,
   ): Promise<{ messages: Message[]; nextCursor: string | null }> {
     const db = database(this.prisma);
     const conditions = [Prisma.sql`tenant_id = ${tenantId}`];
     if (query.senderId) {
       conditions.push(Prisma.sql`sender_id = ${query.senderId}`);
     }
-    if (query.contactPhone) {
-      conditions.push(Prisma.sql`contact_phone = ${query.contactPhone}`);
+    if (query.contacts.length > 0) {
+      const pairs = Prisma.join(
+        query.contacts.map(
+          (c) => Prisma.sql`(${c.channel}::channel, ${c.contactId})`,
+        ),
+      );
+      conditions.push(Prisma.sql`(channel, contact_id) IN (${pairs})`);
     }
     if (query.direction) {
       conditions.push(Prisma.sql`direction = ${query.direction}::direction`);
@@ -235,16 +313,16 @@ export class MessagesService {
       {
         id: string;
         sender_id: string;
-        contact_phone: string;
+        contact_id: string;
         created_at: Date;
       }[]
     >`
-      SELECT id, sender_id, contact_phone, created_at FROM (
-        SELECT DISTINCT ON (sender_id, contact_phone)
-          id, sender_id, contact_phone, created_at
+      SELECT id, sender_id, contact_id, created_at FROM (
+        SELECT DISTINCT ON (sender_id, contact_id)
+          id, sender_id, contact_id, created_at
         FROM messages
         WHERE tenant_id = ${tenantId} ${senderFilter}
-        ORDER BY sender_id, contact_phone, created_at DESC, id DESC
+        ORDER BY sender_id, contact_id, created_at DESC, id DESC
       ) latest
       ${beforeFilter}
       ORDER BY created_at DESC, id DESC
@@ -253,25 +331,25 @@ export class MessagesService {
     if (page.length === 0) return { conversations: [], nextBefore: null };
 
     const pairs = Prisma.join(
-      page.map((r) => Prisma.sql`(${r.sender_id}, ${r.contact_phone})`),
+      page.map((r) => Prisma.sql`(${r.sender_id}, ${r.contact_id})`),
     );
     const details = await db.$queryRaw<
       {
         sender_id: string;
-        contact_phone: string;
+        contact_id: string;
         last_inbound_at: Date | null;
         contact_name: string | null;
       }[]
     >`
-      SELECT sender_id, contact_phone,
+      SELECT sender_id, contact_id,
         max(created_at) FILTER (WHERE direction = 'in') AS last_inbound_at,
         (array_agg(contact_name ORDER BY created_at DESC)
           FILTER (WHERE contact_name IS NOT NULL))[1] AS contact_name
       FROM messages
-      WHERE tenant_id = ${tenantId} AND (sender_id, contact_phone) IN (${pairs})
-      GROUP BY sender_id, contact_phone`;
+      WHERE tenant_id = ${tenantId} AND (sender_id, contact_id) IN (${pairs})
+      GROUP BY sender_id, contact_id`;
     const detailOf = new Map(
-      details.map((d) => [`${d.sender_id}|${d.contact_phone}`, d]),
+      details.map((d) => [`${d.sender_id}|${d.contact_id}`, d]),
     );
     const messages = await db.message.findMany({
       where: { id: { in: page.map((r) => r.id) } },
@@ -281,15 +359,19 @@ export class MessagesService {
     const conversations = page.flatMap((r) => {
       const lastMessage = byId.get(r.id);
       if (!lastMessage) return [];
-      const detail = detailOf.get(`${r.sender_id}|${r.contact_phone}`);
+      const detail = detailOf.get(`${r.sender_id}|${r.contact_id}`);
 
       return [
         {
           senderId: r.sender_id,
-          contactPhone: r.contact_phone,
+          channel: lastMessage.channel,
+          contactId: r.contact_id,
           contactName: detail?.contact_name ?? null,
           lastMessage,
-          window: serviceWindow(detail?.last_inbound_at),
+          window:
+            lastMessage.channel === 'telegram'
+              ? ALWAYS_OPEN
+              : serviceWindow(detail?.last_inbound_at),
         },
       ];
     });
@@ -304,15 +386,23 @@ export class MessagesService {
     };
   }
 
-  // Whether free text can be sent to the contact from the sender: the
-  // customer wrote within the last 24 hours.
+  // Whether free text can be sent to the contact from the sender: on
+  // WhatsApp, the customer wrote within the last 24 hours; on Telegram,
+  // always.
   async window(
     tenantId: string,
     senderId: string,
-    contactPhone: string,
+    contactId: string,
   ): Promise<{ open: boolean; expiresAt: Date | null }> {
+    const sender = await this.senders.get(tenantId, senderId);
+    if (sender.channel === 'telegram') return ALWAYS_OPEN;
     const last = await database(this.prisma).message.findFirst({
-      where: { tenantId, senderId, contactPhone, direction: 'in' },
+      where: {
+        tenantId,
+        senderId,
+        contactId: this.contactId(sender, contactId),
+        direction: 'in',
+      },
       orderBy: { createdAt: 'desc' },
       select: { createdAt: true },
     });
@@ -326,7 +416,7 @@ export class MessagesService {
   async applyStatus(update: StatusUpdate): Promise<void> {
     const db = database(this.prisma);
     const message = await db.message.findUnique({
-      where: { waMessageId: update.waMessageId },
+      where: { externalId: update.externalId },
     });
     if (!message || message.direction !== 'out') return;
     const current = message.status as OutboundStatus;
@@ -351,6 +441,20 @@ export class MessagesService {
         ...(update.error ? { error: update.error } : {}),
       },
     });
+  }
+
+  // The contact as stored for the sender's channel, or a 400.
+  contactId(sender: Sender, to: string): string {
+    const id = contactIdFor(sender.channel, to);
+    if (!id) throw new BadRequestException(CONTACT_FORMAT[sender.channel]);
+
+    return id;
+  }
+
+  // 503 when the sender's channel can't send at all.
+  private assertChannelConfigured(sender: Sender): void {
+    if (sender.channel === 'telegram') this.vault.assertConfigured();
+    else this.graph.assertConfigured();
   }
 
   private byKey(tenantId: string, idempotencyKey: string) {
@@ -399,6 +503,13 @@ export class MessagesService {
 
     return template;
   }
+}
+
+// sendInput's refinement guarantees it without a template.
+function requiredText(text: string | undefined): string {
+  if (text === undefined) throw new BadRequestException('want text');
+
+  return text;
 }
 
 function checkValues(

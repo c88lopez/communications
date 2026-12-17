@@ -361,7 +361,7 @@ withDeps('with Postgres, Redis, a fake Meta and a fake receiver', () => {
             metadata: { phone_number_id: '111' },
             statuses: [
               {
-                id: message.waMessageId,
+                id: message.externalId,
                 status,
                 timestamp,
                 recipient_id: '5491122223333',
@@ -393,7 +393,7 @@ withDeps('with Postgres, Redis, a fake Meta and a fake receiver', () => {
       timestamp: String(Math.floor(Date.now() / 1000)),
       type: 'button',
       button: { payload: 'confirm.r1', text: 'Confirmar' },
-      context: { from: '5491100000000', id: sent.waMessageId },
+      context: { from: '5491100000000', id: sent.externalId },
     });
     const event = await eventually(() => eventsOf('message.received')[0]);
     expect(event).toMatchObject({
@@ -420,7 +420,7 @@ withDeps('with Postgres, Redis, a fake Meta and a fake receiver', () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(
-      await prisma.message.count({ where: { waMessageId: 'wamid.in.1' } }),
+      await prisma.message.count({ where: { externalId: 'wamid.in.1' } }),
     ).toBe(1);
     expect(eventsOf('message.received')).toHaveLength(1);
     expect(receiver.rejected()).toBe(0);
@@ -573,7 +573,7 @@ withDeps('with Postgres, Redis, a fake Meta and a fake receiver', () => {
     expect(second.body.nextCursor).toBeNull();
 
     const customer = await http()
-      .get('/tenants/org1/conversations/5491122223333/messages')
+      .get('/tenants/org1/conversations/s1/5491122223333/messages')
       .set(auth)
       .expect(200);
     // Sorted: Meta dates an inbound message in whole seconds, so the reply
@@ -595,10 +595,11 @@ withDeps('with Postgres, Redis, a fake Meta and a fake receiver', () => {
       .set(auth)
       .expect(200);
     const ana = res.body.conversations.find(
-      (c: { contactPhone: string }) => c.contactPhone === '5491122223333',
+      (c: { contactId: string }) => c.contactId === '5491122223333',
     );
     expect(ana).toMatchObject({
       senderId: 's1',
+      channel: 'whatsapp',
       contactName: 'Ana',
       lastMessage: { body: '¡Gracias, Ana!' },
       window: { open: true },
@@ -626,7 +627,7 @@ withDeps('with Postgres, Redis, a fake Meta and a fake receiver', () => {
     ]);
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(
-      await prisma.message.count({ where: { waMessageId: 'wamid.unknown' } }),
+      await prisma.message.count({ where: { externalId: 'wamid.unknown' } }),
     ).toBe(0);
   });
 
@@ -677,7 +678,7 @@ withDeps('with Postgres, Redis, a fake Meta and a fake receiver', () => {
         tenantId: 'org1',
         senderId: 's1',
         direction: 'in',
-        contactPhone: '5491100000099',
+        contactId: '5491100000099',
         kind: 'text',
         body: 'old',
         status: 'received',

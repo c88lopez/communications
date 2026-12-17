@@ -1,4 +1,5 @@
 import {
+  contactIdFor,
   advances,
   decodeCursor,
   encodeCursor,
@@ -69,5 +70,21 @@ describe('cursors', () => {
     expect(
       decodeCursor(Buffer.from('not a date|x').toString('base64url')),
     ).toBeNull();
+  });
+});
+
+describe('contactIdFor', () => {
+  it('keeps a WhatsApp number as international digits', () => {
+    expect(contactIdFor('whatsapp', '+54 9 11 1234-5678')).toBe(
+      '5491112345678',
+    );
+    expect(contactIdFor('whatsapp', '123')).toBeNull();
+    expect(contactIdFor('whatsapp', '1'.repeat(16))).toBeNull();
+  });
+
+  it('takes a Telegram chat id as it is', () => {
+    expect(contactIdFor('telegram', ' 123456789 ')).toBe('123456789');
+    expect(contactIdFor('telegram', '+54 9 11 1234-5678')).toBeNull();
+    expect(contactIdFor('telegram', '-100123')).toBeNull();
   });
 });

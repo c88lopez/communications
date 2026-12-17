@@ -3,13 +3,15 @@ import { batchInput, listQuery, sendInput } from './message.dto.js';
 const template = { id: '7d9f0c7e-1c1a-4f0e-9a51-3c2b1d0e9f00' };
 
 describe('sendInput', () => {
-  it('keeps the digits of the number and defaults the rest', () => {
+  // The number is checked against the sender's channel (contactIdFor).
+  it('keeps the contact as given and defaults the rest', () => {
     expect(
-      sendInput.parse({ senderId: 's1', to: '+54 9 11 1234-5678', template }),
+      sendInput.parse({ senderId: 's1', to: ' +54 9 11 1234-5678 ', template }),
     ).toEqual({
       senderId: 's1',
-      to: '5491112345678',
+      to: '+54 9 11 1234-5678',
       metadata: {},
+      buttons: [],
       template: { ...template, variables: [], buttonPayloads: [] },
     });
   });
@@ -28,14 +30,7 @@ describe('sendInput', () => {
     ).toBe(false);
   });
 
-  it('refuses numbers too short or too long, and big metadata', () => {
-    expect(
-      sendInput.safeParse({ senderId: 's1', to: '123', text: 'x' }).success,
-    ).toBe(false);
-    expect(
-      sendInput.safeParse({ senderId: 's1', to: '1'.repeat(16), text: 'x' })
-        .success,
-    ).toBe(false);
+  it('refuses big metadata and long button payloads', () => {
     expect(
       sendInput.safeParse({
         senderId: 's1',
@@ -44,6 +39,16 @@ describe('sendInput', () => {
         metadata: { note: 'x'.repeat(5000) },
       }).success,
     ).toBe(false);
+    const withPayload = (payload: string) =>
+      sendInput.safeParse({
+        senderId: 's1',
+        to: '42',
+        text: 'x',
+        buttons: [{ label: 'Sí', payload }],
+      }).success;
+    expect(withPayload('a'.repeat(64))).toBe(true);
+    // 33 two-byte characters: 66 bytes.
+    expect(withPayload('ñ'.repeat(33))).toBe(false);
   });
 });
 
@@ -82,12 +87,30 @@ describe('listQuery', () => {
       }),
     ).toEqual({
       senderId: undefined,
-      contactPhone: undefined,
+      contacts: [],
       direction: 'in',
       cursor: undefined,
       limit: 50,
       metadata: { customerId: 'c1', clubId: 'k2' },
     });
+  });
+
+  it('takes contacts on any channel, and contactPhone as WhatsApp', () => {
+    expect(listQuery.parse({ contact: 'telegram:42' }).contacts).toEqual([
+      { channel: 'telegram', contactId: '42' },
+    ]);
+    expect(
+      listQuery.parse({
+        contact: ['whatsapp:5491112345678', 'telegram:42'],
+        contactPhone: '+54 9 11 2222-3333',
+      }).contacts,
+    ).toEqual([
+      { channel: 'whatsapp', contactId: '5491112345678' },
+      { channel: 'telegram', contactId: '42' },
+      { channel: 'whatsapp', contactId: '5491122223333' },
+    ]);
+    expect(listQuery.safeParse({ contact: 'sms:42' }).success).toBe(false);
+    expect(listQuery.safeParse({ contact: '42' }).success).toBe(false);
   });
 
   it('refuses a bad cursor or limit', () => {

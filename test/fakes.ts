@@ -91,6 +91,93 @@ export async function startFakeGraph() {
   };
 }
 
+export interface TelegramCall {
+  method: string;
+  token: string;
+  body: Record<string, unknown>;
+}
+
+// The Bot API, as far as the service uses it. A token is valid when its id
+// part is in bots (getMe answers 401 otherwise). push() queues an update for
+// getUpdates, which answers what's at or past its offset, and holds an empty
+// poll briefly (not the 8 s Telegram would). failNext makes the next call of
+// a method answer with an error.
+export async function startFakeTelegram(bots: Record<string, string>) {
+  const calls: TelegramCall[] = [];
+  const updates: { update_id: number }[] = [];
+  const failures: { method: string; reply: Reply }[] = [];
+  let nextUpdateId = 500;
+  let nextMessageId = 1000;
+
+  const server = createServer((req, res) => {
+    void readBody(req).then(async (raw) => {
+      const [, token = '', method = ''] =
+        /^\/bot([^/]+)\/(\w+)$/.exec(req.url ?? '') ?? [];
+      const body = (raw ? JSON.parse(raw) : {}) as Record<string, unknown>;
+      calls.push({ method, token, body });
+      const ok = (result: unknown): Reply => ({
+        status: 200,
+        body: { ok: true, result },
+      });
+      const botId = token.split(':')[0] ?? '';
+      const failure = failures.findIndex((f) => f.method === method);
+      let reply: Reply;
+      if (failure >= 0) {
+        reply = failures.splice(failure, 1)[0]!.reply;
+      } else if (!(botId in bots)) {
+        reply = {
+          status: 401,
+          body: { ok: false, error_code: 401, description: 'Unauthorized' },
+        };
+      } else if (method === 'getMe') {
+        reply = ok({ id: Number(botId), is_bot: true, username: bots[botId] });
+      } else if (method === 'getUpdates') {
+        const offset = Number(body.offset ?? 0);
+        const pending = () => updates.filter((u) => u.update_id >= offset);
+        if (pending().length === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        reply = ok(pending());
+      } else if (method === 'sendMessage') {
+        reply = ok({
+          message_id: ++nextMessageId,
+          date: Math.floor(Date.now() / 1000),
+          chat: { id: Number(body.chat_id), type: 'private' },
+          text: body.text,
+        });
+      } else {
+        reply = ok(true);
+      }
+      res.writeHead(reply.status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(reply.body));
+    });
+  });
+  const url = await listen(server);
+
+  return {
+    url,
+    calls,
+    // Queues an update; returns its id.
+    push(update: object): number {
+      const id = ++nextUpdateId;
+      updates.push({ update_id: id, ...update });
+
+      return id;
+    },
+    failNext(method: string, status: number, description: string) {
+      failures.push({
+        method,
+        reply: {
+          status,
+          body: { ok: false, error_code: status, description },
+        },
+      });
+    },
+    callsOf: (method: string) => calls.filter((c) => c.method === method),
+    close: () => close(server),
+  };
+}
+
 // padel-admin's events route: records the events whose signature checks out.
 export async function startEventsReceiver(secret: string) {
   const events: ServiceEvent[] = [];

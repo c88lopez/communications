@@ -84,34 +84,34 @@ describe('parseWebhook', () => {
     expect(parsed.messages).toEqual([
       {
         phoneNumberId: 'pn1',
-        waMessageId: 'wamid.1',
+        externalId: 'wamid.1',
         from: '5491100000001',
         contactName: 'Ana',
         receivedAt: new Date(1797400000 * 1000),
         kind: 'text',
         body: '¿Hay turno mañana?',
-        replyToWaId: undefined,
+        replyToExternalId: undefined,
       },
       {
         phoneNumberId: 'pn1',
-        waMessageId: 'wamid.2',
+        externalId: 'wamid.2',
         from: '5491100000001',
         contactName: 'Ana',
         receivedAt: new Date(1797400001 * 1000),
         kind: 'button_reply',
         body: 'Confirmar',
         buttonPayload: 'confirm:r1',
-        replyToWaId: 'wamid.out',
+        replyToExternalId: 'wamid.out',
       },
       {
         phoneNumberId: 'pn1',
-        waMessageId: 'wamid.3',
+        externalId: 'wamid.3',
         from: '5491100000002',
         contactName: undefined,
         receivedAt: new Date(1797400002 * 1000),
         kind: 'unsupported',
         body: '[image]',
-        replyToWaId: undefined,
+        replyToExternalId: undefined,
       },
     ]);
   });
@@ -175,13 +175,13 @@ describe('parseWebhook', () => {
     );
     expect(parsed.statuses).toEqual([
       {
-        waMessageId: 'wamid.o1',
+        externalId: 'wamid.o1',
         status: 'delivered',
         at: new Date(10_000),
         error: undefined,
       },
       {
-        waMessageId: 'wamid.o2',
+        externalId: 'wamid.o2',
         status: 'failed',
         at: new Date(11_000),
         error: '131026: not on WhatsApp',

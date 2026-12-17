@@ -11,6 +11,7 @@ import { MetaModule } from './meta/meta.module.js';
 import { MetricsModule } from './metrics/metrics.module.js';
 import { QueuesModule } from './queues/queues.module.js';
 import { RedisModule } from './redis/redis.module.js';
+import { TelegramModule } from './telegram/telegram.module.js';
 import { SendersModule } from './senders/senders.module.js';
 import { TemplatesModule } from './templates/templates.module.js';
 import { WebhookModule } from './webhook/webhook.module.js';
@@ -47,6 +48,7 @@ import { WorkersModule } from './workers/workers.module.js';
     HealthModule,
     QueuesModule,
     MetaModule,
+    TelegramModule,
     SendersModule,
     TemplatesModule,
     MessagesModule,

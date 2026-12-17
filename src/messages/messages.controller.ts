@@ -12,6 +12,7 @@ import {
 import type { Response } from 'express';
 import { ApiKeyGuard } from '../auth/api-key.guard.js';
 import { ZodPipe } from '../common/zod.pipe.js';
+import { SendersService } from '../senders/senders.service.js';
 import { type TenantParams, tenantParams } from '../tenants/tenant.js';
 import { type MessageBody, toMessageBody } from './message-body.js';
 import {
@@ -19,6 +20,8 @@ import {
   batchInput,
   type ContactParams,
   contactParams,
+  type ConversationParams,
+  conversationParams,
   type ConversationsQuery,
   conversationsQuery,
   type ListQuery,
@@ -48,7 +51,10 @@ const windowBody = (w: { open: boolean; expiresAt: Date | null }) => ({
 @Controller('tenants/:tenantId')
 @UseGuards(ApiKeyGuard)
 export class MessagesController {
-  constructor(private readonly messages: MessagesService) {}
+  constructor(
+    private readonly messages: MessagesService,
+    private readonly senders: SendersService,
+  ) {}
 
   // 201 with the queued message, or 200 with the one an earlier request
   // made with the same idempotency key.
@@ -102,25 +108,37 @@ export class MessagesController {
     };
   }
 
-  @Get('conversations/:contactPhone/messages')
+  // One conversation: the sender's messages with the contact (a phone on
+  // WhatsApp, a chat id on Telegram).
+  @Get('conversations/:senderId/:contactId/messages')
   async conversationMessages(
-    @Param(new ZodPipe(contactParams))
-    { tenantId, contactPhone }: ContactParams,
+    @Param(new ZodPipe(conversationParams))
+    { tenantId, senderId, contactId }: ConversationParams,
     @Query(new ZodPipe(listQuery)) query: ListQuery,
   ): Promise<{ messages: MessageBody[]; nextCursor: string | null }> {
-    const page = await this.messages.list(tenantId, { ...query, contactPhone });
+    const sender = await this.senders.get(tenantId, senderId);
+    const page = await this.messages.list(tenantId, {
+      ...query,
+      senderId,
+      contacts: [
+        {
+          channel: sender.channel,
+          contactId: this.messages.contactId(sender, contactId),
+        },
+      ],
+    });
 
     return { ...page, messages: page.messages.map(toMessageBody) };
   }
 
-  @Get('contacts/:contactPhone/window')
+  @Get('contacts/:contactId/window')
   async window(
     @Param(new ZodPipe(contactParams))
-    { tenantId, contactPhone }: ContactParams,
+    { tenantId, contactId }: ContactParams,
     @Query(new ZodPipe(windowQuery)) { senderId }: WindowQuery,
   ): Promise<WindowBody> {
     return windowBody(
-      await this.messages.window(tenantId, senderId, contactPhone),
+      await this.messages.window(tenantId, senderId, contactId),
     );
   }
 }
