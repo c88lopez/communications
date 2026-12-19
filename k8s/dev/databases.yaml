@@ -1,0 +1,32 @@
+# Databases for local development, next to the real one on the cluster's
+# Postgres. Owned by the service's own user, so the same credentials work.
+#   communications_dev   make run (migrated on every run)
+#   communications_test  make test
+# The laptop never runs against the real communications database: a bot or
+# number registered there is polled and answered by the cluster, which sends
+# its events to the deployed padel-admin.
+#
+# In k8s/dev/, not k8s/: they're for development, so Argo CD doesn't apply
+# them; `make dev-setup` does. CloudNativePG creates each database and keeps
+# it if its resource is deleted (databaseReclaimPolicy defaults to retain).
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: communications-dev
+  namespace: data
+spec:
+  cluster:
+    name: postgres
+  name: communications_dev
+  owner: communications
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: communications-test
+  namespace: data
+spec:
+  cluster:
+    name: postgres
+  name: communications_test
+  owner: communications

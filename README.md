@@ -103,7 +103,7 @@ Validated at startup (`src/config/env.ts`). An invalid value stops the pod and l
 | `PORT`, `METRICS_PORT`                                                           | `3000`, `9464`                     |                                                                                                                                                       |
 | `DATABASE_URL`                                                                   | unset                              | Postgres, through PgBouncer in the cluster.                                                                                                           |
 | `DB_POOL_MAX`                                                                    | `5`                                |                                                                                                                                                       |
-| `REDIS_URL`                                                                      | unset                              | Redis. DB 4 in the cluster, 5 for tests. The queues need `maxmemory-policy noeviction` (the platform's Redis has it).                                 |
+| `REDIS_URL`                                                                      | unset                              | Redis. DB 4 in the cluster, 5 for tests, 6 for `make run`. The queues need `maxmemory-policy noeviction` (the platform's Redis has it).               |
 | `CRITICAL_DEPENDENCIES`                                                          | `postgres,redis`                   |                                                                                                                                                       |
 | `API_KEY`                                                                        | unset                              | Bearer token for the tenants API. Unset means 503.                                                                                                    |
 | `EVENTS_URL`, `EVENTS_SECRET`                                                    | unset                              | Where events go, and the key they're signed with.                                                                                                     |
@@ -170,11 +170,10 @@ Node 24. Postgres and Redis are the cluster's, reached through port-forwards; se
 
 ```sh
 npm ci
-make dev-setup      # once: the communications_test database
+make dev-setup      # once: the communications_dev and communications_test databases
 make -C .. tunnel   # the workspace's tunnel, in its own terminal
 make test           # unit + e2e; the e2e tests use the cluster's test database, Redis DB 5, a fake Graph API and a fake events receiver
-make migrate-local  # apply migrations to the real communications database
-make run            # :3005, metrics :9468, events to padel-admin's make run
+make run            # migrates communications_dev, then :3005 (metrics :9468) on it and Redis DB 6, events to padel-admin's make run
 ```
 
 ## Database and migrations
