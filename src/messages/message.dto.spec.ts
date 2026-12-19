@@ -52,6 +52,22 @@ describe('sendInput', () => {
   });
 });
 
+describe('sendInput, asking for the phone', () => {
+  it('takes requestContact instead of buttons', () => {
+    const base = { senderId: 's1', to: '42', text: 'x' };
+    expect(
+      sendInput.parse({ ...base, requestContact: 'Compartir' }).requestContact,
+    ).toBe('Compartir');
+    expect(
+      sendInput.safeParse({
+        ...base,
+        requestContact: 'Compartir',
+        buttons: [{ label: 'Sí', payload: 'y' }],
+      }).success,
+    ).toBe(false);
+  });
+});
+
 describe('batchInput', () => {
   const recipient = (key: string) => ({
     to: '5491112345678',

@@ -46,11 +46,31 @@ describe('sendMessageRequest', () => {
   });
 });
 
+describe('sendMessageRequest, asking for the phone', () => {
+  it('uses a one-time reply keyboard', () => {
+    expect(
+      sendMessageRequest('42', 'Compartí tu teléfono', [
+        { label: 'Compartir mi teléfono', requestContact: true },
+      ]),
+    ).toEqual({
+      chat_id: '42',
+      text: 'Compartí tu teléfono',
+      reply_markup: {
+        keyboard: [[{ text: 'Compartir mi teléfono', request_contact: true }]],
+        one_time_keyboard: true,
+        resize_keyboard: true,
+      },
+    });
+  });
+});
+
 describe('storedButtons', () => {
   it('reads the column, or nothing', () => {
     const buttons = [{ label: 'Sí', payload: 'y' }];
     expect(storedButtons(buttons)).toEqual(buttons);
     expect(storedButtons([])).toEqual([]);
+    const contact = [{ label: 'Compartir', requestContact: true }];
+    expect(storedButtons(contact)).toEqual(contact);
     expect(storedButtons({ label: 'Sí' })).toEqual([]);
   });
 });

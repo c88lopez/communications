@@ -25,26 +25,43 @@ export const callbackExternalId = (botId: string, queryId: string) =>
 // A private chat's id is the user's id: positive, up to 52 bits.
 export const CHAT_ID = /^\d{1,20}$/;
 
-export interface TelegramButton {
-  label: string;
-  payload: string;
-}
+// An inline button, or the one reply-keyboard button that asks for the
+// customer's phone ("share my contact"), which Telegram can't put inline.
+export type TelegramButton =
+  { label: string; payload: string } | { label: string; requestContact: true };
+
+const storedButton = z.union([
+  z.object({ label: z.string(), payload: z.string() }),
+  z.object({ label: z.string(), requestContact: z.literal(true) }),
+]);
 
 // A message's stored buttons (its buttons column).
 export function storedButtons(value: unknown): TelegramButton[] {
-  const parsed = z
-    .array(z.object({ label: z.string(), payload: z.string() }))
-    .safeParse(value);
+  const parsed = z.array(storedButton).safeParse(value);
 
   return parsed.success ? parsed.data : [];
 }
 
-// sendMessage's body: the text, with one inline button per row.
+// sendMessage's body: the text, with one inline button per row, or the
+// phone request as a one-time reply keyboard.
 export function sendMessageRequest(
   chatId: string,
   text: string,
   buttons: TelegramButton[],
 ): Record<string, unknown> {
+  const contact = buttons.find((b) => 'requestContact' in b);
+  if (contact) {
+    return {
+      chat_id: chatId,
+      text,
+      reply_markup: {
+        keyboard: [[{ text: contact.label, request_contact: true }]],
+        one_time_keyboard: true,
+        resize_keyboard: true,
+      },
+    };
+  }
+
   return {
     chat_id: chatId,
     text,
@@ -52,7 +69,7 @@ export function sendMessageRequest(
       ? {
           reply_markup: {
             inline_keyboard: buttons.map((b) => [
-              { text: b.label, callback_data: b.payload },
+              { text: b.label, callback_data: 'payload' in b ? b.payload : '' },
             ]),
           },
         }

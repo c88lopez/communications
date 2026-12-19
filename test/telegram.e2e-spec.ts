@@ -242,6 +242,31 @@ withDeps('Telegram, with a fake Bot API and a fake receiver', () => {
     );
   });
 
+  it("asks for the customer's phone with a reply keyboard", async () => {
+    const res = await http()
+      .post('/tenants/org1/messages')
+      .set(auth)
+      .send({
+        senderId: 'tg1',
+        to: '42',
+        text: 'Compartí tu teléfono',
+        requestContact: 'Compartir mi teléfono',
+      })
+      .expect(201);
+    expect(res.body.buttons).toEqual([
+      { label: 'Compartir mi teléfono', requestContact: true },
+    ]);
+    await eventually(() =>
+      telegram
+        .callsOf('sendMessage')
+        .find((c) => c.body.text === 'Compartí tu teléfono'),
+    ).then((call) =>
+      expect(call.body.reply_markup).toMatchObject({
+        keyboard: [[{ text: 'Compartir mi teléfono', request_contact: true }]],
+      }),
+    );
+  });
+
   it('fails a message when the customer blocked the bot', async () => {
     telegram.failNext(
       'sendMessage',

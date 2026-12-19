@@ -99,8 +99,12 @@ export class MessagesService {
       data = {
         kind: 'text',
         body: requiredText(input.text),
-        buttons: input.buttons,
+        buttons: input.requestContact
+          ? [{ label: input.requestContact, requestContact: true }]
+          : input.buttons,
       };
+    } else if (input.requestContact) {
+      throw new BadRequestException("requestContact is Telegram's");
     } else if (input.template) {
       if (input.buttons.length > 0) {
         throw new BadRequestException(
