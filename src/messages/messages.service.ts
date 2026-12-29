@@ -35,9 +35,18 @@ import {
 import type {
   BatchInput,
   ConversationsQuery,
+  DailyQuery,
   ListQuery,
   SendInput,
 } from './message.dto.js';
+
+export interface DailyContacts {
+  // Different contacts in the whole range. Not the days' sum: one who wrote
+  // on two days is in both.
+  total: number;
+  // date is "YYYY-MM-DD", in the time zone asked for.
+  days: { date: string; count: number }[];
+}
 
 export interface Conversation {
   senderId: string;
@@ -298,6 +307,41 @@ export class MessagesService {
       messages,
       nextCursor:
         rows.length > query.limit && last ? encodeCursor(cursorOf(last)) : null,
+    };
+  }
+
+  // How many different contacts have messages in the range and on each of its
+  // calendar days, oldest first. Days without any are left out. A contact is
+  // one person on one channel, whichever sender they talk to.
+  async dailyContacts(
+    tenantId: string,
+    query: DailyQuery,
+  ): Promise<DailyContacts> {
+    const db = database(this.prisma);
+    const { from, to, timeZone } = query;
+    const direction = query.direction
+      ? Prisma.sql`AND direction = ${query.direction}::direction`
+      : Prisma.empty;
+    // The empty grouping set is the whole range: its date is null.
+    const rows = await db.$queryRaw<{ date: string | null; count: number }[]>`
+      SELECT date, count(DISTINCT (channel, contact_id))::int AS count
+      FROM (
+        SELECT (created_at AT TIME ZONE ${timeZone})::date::text AS date,
+          channel, contact_id
+        FROM messages
+        WHERE tenant_id = ${tenantId} ${direction}
+          AND created_at >= ${from}::text::timestamp AT TIME ZONE ${timeZone}
+          AND created_at <
+            (${to}::text::timestamp + interval '1 day') AT TIME ZONE ${timeZone}
+      ) m
+      GROUP BY GROUPING SETS ((date), ())
+      ORDER BY date`;
+
+    return {
+      total: rows.find((r) => r.date === null)?.count ?? 0,
+      days: rows.flatMap(({ date, count }) =>
+        date === null ? [] : [{ date, count }],
+      ),
     };
   }
 

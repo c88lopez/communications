@@ -589,6 +589,69 @@ withDeps('with Postgres, Redis, a fake Meta and a fake receiver', () => {
       .expect(200, { messages: [], nextCursor: null });
   });
 
+  it('counts different contacts per day in the time zone asked for', async () => {
+    const message = (
+      contactId: string,
+      createdAt: string,
+      direction: 'in' | 'out' = 'in',
+    ) => ({
+      tenantId: 'org1',
+      senderId: 's1',
+      direction,
+      contactId,
+      kind: 'text' as const,
+      body: 'daily',
+      status: direction === 'in' ? ('received' as const) : ('sent' as const),
+      createdAt: new Date(createdAt),
+    });
+    const [ana, beto, caro] = [
+      '5491100000077',
+      '5491100000078',
+      '5491100000079',
+    ];
+    // Buenos Aires is UTC-3: its days start at 03:00 UTC.
+    await prisma.message.createMany({
+      data: [
+        message(caro, '2026-03-02T02:59:59Z'),
+        message(ana, '2026-03-02T03:00:00Z'),
+        message(ana, '2026-03-02T15:00:00Z'),
+        message(beto, '2026-03-03T02:59:59Z'),
+        message(caro, '2026-03-03T12:00:00Z', 'out'),
+        message(ana, '2026-03-05T02:59:59Z'),
+        message(caro, '2026-03-05T03:00:00Z'),
+      ],
+    });
+    const daily = (tenantId: string, query: object = {}) =>
+      http()
+        .get(`/tenants/${tenantId}/contacts/daily`)
+        .query({
+          from: '2026-03-02',
+          to: '2026-03-04',
+          timeZone: 'America/Argentina/Buenos_Aires',
+          ...query,
+        })
+        .set(auth);
+    // Ana wrote on two days: once in the total.
+    await daily('org1', { direction: 'in' }).expect(200, {
+      total: 2,
+      days: [
+        { date: '2026-03-02', count: 2 },
+        { date: '2026-03-04', count: 1 },
+      ],
+    });
+    await daily('org1').expect(200, {
+      total: 3,
+      days: [
+        { date: '2026-03-02', count: 2 },
+        { date: '2026-03-03', count: 1 },
+        { date: '2026-03-04', count: 1 },
+      ],
+    });
+    await daily('org2').expect(200, { total: 0, days: [] });
+    await daily('org1', { timeZone: 'nope' }).expect(400);
+    await prisma.message.deleteMany({ where: { body: 'daily' } });
+  });
+
   it('lists conversations with their window', async () => {
     const res = await http()
       .get('/tenants/org1/conversations')

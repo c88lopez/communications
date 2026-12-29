@@ -1,4 +1,4 @@
-import { batchInput, listQuery, sendInput } from './message.dto.js';
+import { batchInput, dailyQuery, listQuery, sendInput } from './message.dto.js';
 
 const template = { id: '7d9f0c7e-1c1a-4f0e-9a51-3c2b1d0e9f00' };
 
@@ -132,5 +132,34 @@ describe('listQuery', () => {
   it('refuses a bad cursor or limit', () => {
     expect(listQuery.safeParse({ cursor: 'nope' }).success).toBe(false);
     expect(listQuery.safeParse({ limit: '500' }).success).toBe(false);
+  });
+});
+
+describe('dailyQuery', () => {
+  const week = {
+    from: '2026-12-28',
+    to: '2027-01-03',
+    timeZone: 'America/Argentina/Buenos_Aires',
+  };
+  const accepts = (change: object) =>
+    dailyQuery.safeParse({ ...week, ...change }).success;
+
+  it('takes a range of days in a time zone', () => {
+    expect(dailyQuery.parse({ ...week, direction: 'in' })).toEqual({
+      ...week,
+      direction: 'in',
+    });
+    expect(accepts({ to: week.from })).toBe(true);
+  });
+
+  it('refuses a backwards or too long range', () => {
+    expect(accepts({ to: '2026-12-27' })).toBe(false);
+    expect(accepts({ to: '2027-12-28' })).toBe(true);
+    expect(accepts({ to: '2027-12-29' })).toBe(false);
+  });
+
+  it('refuses unknown zones and offsets', () => {
+    expect(accepts({ timeZone: 'Mars/Olympus' })).toBe(false);
+    expect(accepts({ timeZone: '+03:00' })).toBe(false);
   });
 });
