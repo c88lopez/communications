@@ -24,6 +24,8 @@ import {
   conversationParams,
   type ConversationsQuery,
   conversationsQuery,
+  type DailyQuery,
+  dailyQuery,
   type ListQuery,
   listQuery,
   type SendInput,
@@ -31,7 +33,11 @@ import {
   type WindowQuery,
   windowQuery,
 } from './message.dto.js';
-import { type Conversation, MessagesService } from './messages.service.js';
+import {
+  type Conversation,
+  type DailyContacts,
+  MessagesService,
+} from './messages.service.js';
 
 type ConversationBody = Omit<Conversation, 'lastMessage' | 'window'> & {
   lastMessage: MessageBody;
@@ -129,6 +135,14 @@ export class MessagesController {
     });
 
     return { ...page, messages: page.messages.map(toMessageBody) };
+  }
+
+  @Get('contacts/daily')
+  async dailyContacts(
+    @Param(new ZodPipe(tenantParams)) { tenantId }: TenantParams,
+    @Query(new ZodPipe(dailyQuery)) query: DailyQuery,
+  ): Promise<DailyContacts> {
+    return this.messages.dailyContacts(tenantId, query);
   }
 
   @Get('contacts/:contactId/window')

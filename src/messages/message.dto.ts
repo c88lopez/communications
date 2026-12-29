@@ -173,6 +173,43 @@ export const listQuery = z
   );
 export type ListQuery = z.output<typeof listQuery>;
 
+// An IANA name. Offsets are refused: Intl takes "+03:00", which Postgres reads
+// with the opposite sign.
+const timeZone = z.string().refine(
+  (value) => {
+    if (!/^[A-Za-z]/.test(value)) return false;
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: value });
+
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  { message: 'want an IANA time zone, like America/Argentina/Buenos_Aires' },
+);
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_DAYS = 366;
+
+// GET .../contacts/daily: calendar days in timeZone, both ends included.
+export const dailyQuery = z
+  .object({
+    from: z.iso.date(),
+    to: z.iso.date(),
+    timeZone,
+    direction: z.enum(['in', 'out']).optional(),
+  })
+  .refine(
+    ({ from, to }) => {
+      const days = (Date.parse(to) - Date.parse(from)) / DAY_MS + 1;
+
+      return days >= 1 && days <= MAX_DAYS;
+    },
+    { message: `want from up to to, at most ${MAX_DAYS} days` },
+  );
+export type DailyQuery = z.output<typeof dailyQuery>;
+
 export const conversationsQuery = z.object({
   senderId: clientId.optional(),
   // Conversations whose last message is older than this: the previous
